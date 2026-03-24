@@ -8,7 +8,7 @@ void main() {
   runApp(const SparkApp());
 }
 
-/// Spark 根组件：
+/// Capture 根组件：
 /// - 统一定义主题，确保视觉一致性。
 /// - 采用柔和文字颜色，避免纯黑造成“压迫感”。
 class SparkApp extends StatelessWidget {
@@ -19,7 +19,7 @@ class SparkApp extends StatelessWidget {
     const softDark = Color(0xFF1F2430); // 不是纯黑，符合设计要求
 
     return MaterialApp(
-      title: 'Spark',
+      title: 'Capture',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
