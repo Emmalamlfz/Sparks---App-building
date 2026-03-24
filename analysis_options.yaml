@@ -1,0 +1,6 @@
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # 作为入门演示，先关闭过于严格的单引号规则，减少新手认知负担。
+    prefer_single_quotes: false
