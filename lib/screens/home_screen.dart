@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:spark/models/spark_note.dart';
+import 'package:spark/screens/daily_review_screen.dart';
+import 'package:spark/screens/spark_detail_screen.dart';
 import 'package:spark/screens/settings_screen.dart';
 import 'package:spark/services/local_spark_store.dart';
 
-/// HomeScreen（Ignition Screen）：
-/// - 打开 App 就能立即输入，满足 “Speed is King”。
-/// - 页面只保留最关键元素：输入框 + 最近灵感流，避免干扰。
+/// HomeScreen:
+/// - 负责 Capture MVP 的核心闭环：快速记录、搜索、收藏、进入详情。
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -15,20 +16,20 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final TextEditingController _inputController = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
   final FocusNode _inputFocusNode = FocusNode();
   final LocalSparkStore _store = LocalSparkStore();
 
   List<SparkNote> _sparks = <SparkNote>[];
+  bool _showFavoritesOnly = false;
   bool _isSaving = false;
+  bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
     _loadInitialSparks();
 
-    // UX 关键点：
-    // 使用 addPostFrameCallback，确保首帧绘制完成后再请求焦点，
-    // 能稳定弹出键盘，减少“启动后还要手点一次输入框”的摩擦。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _inputFocusNode.requestFocus();
@@ -38,17 +39,21 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _inputController.dispose();
+    _searchController.dispose();
     _inputFocusNode.dispose();
     super.dispose();
   }
 
-  Future<void> _loadInitialSparks() async {
+  Future<void> _refreshSparks() async {
     final data = await _store.getAllSparks();
     if (!mounted) return;
     setState(() {
       _sparks = data;
+      _isLoading = false;
     });
   }
+
+  Future<void> _loadInitialSparks() => _refreshSparks();
 
   Future<void> _saveSpark() async {
     final raw = _inputController.text.trim();
@@ -64,9 +69,9 @@ class _HomeScreenState extends State<HomeScreen> {
       rawText: raw,
       tags: tags,
       createdAt: DateTime.now(),
+      isFavorite: false,
     );
 
-    // Local-First 核心：先本地写入，再更新 UI，确保感知速度极快。
     await _store.saveSpark(note);
     final latest = await _store.getAllSparks();
 
@@ -94,10 +99,49 @@ class _HomeScreenState extends State<HomeScreen> {
     return tags.toList(growable: false);
   }
 
+  List<SparkNote> get _displayedSparks {
+    final q = _searchController.text.trim().toLowerCase();
+    final filtered = _sparks.where((note) {
+      if (_showFavoritesOnly && !note.isFavorite) return false;
+      if (q.isEmpty) return true;
+      final textHit = note.rawText.toLowerCase().contains(q);
+      final tagHit = note.tags.any((tag) => tag.toLowerCase().contains(q));
+      return textHit || tagHit;
+    });
+    return filtered.toList(growable: false);
+  }
+
+  Future<void> _toggleFavorite(SparkNote note) async {
+    await _store.toggleFavorite(note.id);
+    await _refreshSparks();
+  }
+
+  Future<void> _openDetail(SparkNote note) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SparkDetailScreen(
+          store: _store,
+          noteId: note.id,
+        ),
+      ),
+    );
+    await _refreshSparks();
+  }
+
+  Future<void> _openDailyReview() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DailyReviewScreen(store: _store),
+      ),
+    );
+    await _refreshSparks();
+  }
+
   @override
   Widget build(BuildContext context) {
     const surface = Color(0xFFF7F8FC); // 极浅灰底，保持呼吸感
     const softDark = Color(0xFF1F2430); // 不是纯黑
+    final displayedSparks = _displayedSparks;
 
     return Scaffold(
       appBar: AppBar(
@@ -105,7 +149,7 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
         title: const Text(
-          'Spark',
+          'Capture',
           style: TextStyle(
             fontWeight: FontWeight.w700,
             color: softDark,
@@ -113,19 +157,18 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         actions: <Widget>[
           IconButton(
+            tooltip: 'Daily Review',
+            onPressed: _openDailyReview,
+            icon: const Icon(Icons.auto_awesome_rounded, color: softDark),
+          ),
+          IconButton(
             tooltip: 'Settings',
             onPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => SettingsScreen(
                     store: _store,
-                    onDeleted: () async {
-                      final latest = await _store.getAllSparks();
-                      if (!mounted) return;
-                      setState(() {
-                        _sparks = latest;
-                      });
-                    },
+                    onDeleted: _refreshSparks,
                   ),
                 ),
               );
@@ -147,8 +190,58 @@ class _HomeScreenState extends State<HomeScreen> {
                 onSave: _saveSpark,
               ),
               const SizedBox(height: 18),
+              TextField(
+                controller: _searchController,
+                onChanged: (_) {
+                  setState(() {});
+                },
+                decoration: InputDecoration(
+                  hintText: '搜索灵感内容或 #tag',
+                  filled: true,
+                  fillColor: surface,
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _searchController.text.isEmpty
+                      ? null
+                      : IconButton(
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  FilterChip(
+                    selected: !_showFavoritesOnly,
+                    label: const Text('全部'),
+                    onSelected: (_) {
+                      setState(() {
+                        _showFavoritesOnly = false;
+                      });
+                    },
+                  ),
+                  const SizedBox(width: 10),
+                  FilterChip(
+                    selected: _showFavoritesOnly,
+                    label: const Text('仅收藏'),
+                    onSelected: (_) {
+                      setState(() {
+                        _showFavoritesOnly = true;
+                      });
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
               Text(
-                'Recent Sparks',
+                'Recent Captures',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                       color: softDark.withOpacity(0.85),
                       fontWeight: FontWeight.w600,
@@ -156,7 +249,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 12),
               Expanded(
-                child: _sparks.isEmpty
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : displayedSparks.isEmpty
                     ? Container(
                         decoration: BoxDecoration(
                           color: surface,
@@ -164,16 +259,21 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         child: const Center(
                           child: Text(
-                            '你的第一条灵感，正在等你点燃。',
+                            '还没有匹配灵感，试试记录一条新的。',
                             style: TextStyle(color: Color(0xFF596377)),
                           ),
                         ),
                       )
                     : ListView.separated(
-                        itemCount: _sparks.length,
+                        itemCount: displayedSparks.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 10),
                         itemBuilder: (context, index) {
-                          return _SparkCard(note: _sparks[index]);
+                          final note = displayedSparks[index];
+                          return _SparkCard(
+                            note: note,
+                            onTap: () => _openDetail(note),
+                            onToggleFavorite: () => _toggleFavorite(note),
+                          );
                         },
                       ),
               ),
@@ -305,66 +405,114 @@ class _GradientSaveButton extends StatelessWidget {
 }
 
 class _SparkCard extends StatelessWidget {
-  const _SparkCard({required this.note});
+  const _SparkCard({
+    required this.note,
+    required this.onTap,
+    required this.onToggleFavorite,
+  });
 
   final SparkNote note;
+  final VoidCallback onTap;
+  final VoidCallback onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
     const textColor = Color(0xFF1F2430);
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF7F8FC),
+    final preview = note.rawText.length > 120
+        ? '${note.rawText.substring(0, 120)}...'
+        : note.rawText;
+
+    return Material(
+      color: const Color(0xFFF7F8FC),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
         borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            note.rawText,
-            style: const TextStyle(
-              color: textColor,
-              fontSize: 15,
-              height: 1.4,
-            ),
-          ),
-          if (note.tags.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: note.tags
-                  .map(
-                    (tag) => Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        gradient: const LinearGradient(
-                          colors: <Color>[
-                            Color(0x229B5DE5),
-                            Color(0x22F15BB5),
-                          ],
-                        ),
-                      ),
-                      child: Text(
-                        '#$tag',
-                        style: const TextStyle(
-                          color: Color(0xFF5D4A88),
-                          fontWeight: FontWeight.w600,
-                        ),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      preview,
+                      style: const TextStyle(
+                        color: textColor,
+                        fontSize: 15,
+                        height: 1.4,
                       ),
                     ),
-                  )
-                  .toList(),
-            ),
-          ],
-        ],
+                  ),
+                  IconButton(
+                    onPressed: onToggleFavorite,
+                    icon: Icon(
+                      note.isFavorite
+                          ? Icons.star_rounded
+                          : Icons.star_outline_rounded,
+                      color: note.isFavorite
+                          ? const Color(0xFFF4A300)
+                          : const Color(0xFF7C879C),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _formatDate(note.createdAt),
+                style: const TextStyle(
+                  color: Color(0xFF7C879C),
+                  fontSize: 12,
+                ),
+              ),
+              if (note.tags.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: note.tags
+                      .map(
+                        (tag) => Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(999),
+                            gradient: const LinearGradient(
+                              colors: <Color>[
+                                Color(0x229B5DE5),
+                                Color(0x22F15BB5),
+                              ],
+                            ),
+                          ),
+                          child: Text(
+                            '#$tag',
+                            style: const TextStyle(
+                              color: Color(0xFF5D4A88),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
+  }
+
+  String _formatDate(DateTime date) {
+    final yyyy = date.year.toString().padLeft(4, '0');
+    final mm = date.month.toString().padLeft(2, '0');
+    final dd = date.day.toString().padLeft(2, '0');
+    final hh = date.hour.toString().padLeft(2, '0');
+    final min = date.minute.toString().padLeft(2, '0');
+    return '$yyyy-$mm-$dd $hh:$min';
   }
 }
